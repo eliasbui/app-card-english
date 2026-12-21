@@ -1215,7 +1215,8 @@ impl App {
                 // and their schedule changes only when they are answered.
                 let ahead = args["ahead"].as_i64().unwrap_or(0).clamp(0, 3);
                 let until = if ahead > 0 { day_start + (ahead + 1) * db::DAY - 1 } else { now() };
-                db::session(db, until, day_start, &self.course(), args["topic"].as_str().unwrap_or_default()).map(|w| json!(w)).map_err(e)
+                let extra = args["more"].as_i64().unwrap_or(0).clamp(0, 200);
+                db::session_more(db, until, day_start, &self.course(), args["topic"].as_str().unwrap_or_default(), extra).map(|w| json!(w)).map_err(e)
             }
             "postpone" => {
                 let days = args["days"].as_i64().unwrap_or(0);
@@ -1326,7 +1327,7 @@ impl App {
                     }
                     "style" => self.apply_style(),
                     "hotkey" => self.apply_hotkey(),
-                    "tray_count" | "new_per_day" | "course" => self.update_count(),
+                    "tray_count" | "new_per_day" | "course" | "review_all" => self.update_count(),
                     // The model in memory waits for a question in progress, so it is let go off the event loop.
                     "local_model" => drop(thread::spawn(ai::unload)),
                     _ => {}
@@ -1617,6 +1618,7 @@ impl App {
             "remind_hours": number("remind_hours", 4),
             "daily_goal": number("daily_goal", 50),
             "desired_retention": self.retention(),
+            "review_all": on("review_all"),
             "streak_freeze": on("streak_freeze"),
             "easy_days": text("easy_days"),
             "remind_at": text("remind_at"),
@@ -1703,7 +1705,7 @@ fn valid_setting(key: &str, value: &str) -> bool {
         "talk_mode" => matches!(value, "auto" | "manual"),
         "desired_retention" => between(value, 0.7, 0.97),
         "speech_rate" => between(value, 0.5, 1.5),
-        "streak_freeze" | "tray_count" => matches!(value, "0" | "1"),
+        "review_all" | "streak_freeze" | "tray_count" => matches!(value, "0" | "1"),
         "remind_at" | "quiet_from" | "quiet_to" => value.is_empty() || clock::parse_hm(value).is_some(),
         "accent" => matches!(value, "en-US" | "en-GB"),
         "voice" | "voice_vi" => value.len() <= 100 && !value.chars().any(char::is_control),
@@ -2008,6 +2010,7 @@ mod tests {
     #[test]
     fn settings_take_only_what_they_allow() {
         assert!(valid_setting("desired_retention", "0.85") && !valid_setting("desired_retention", "0.99") && !valid_setting("desired_retention", "x"));
+        assert!(valid_setting("review_all", "0") && valid_setting("review_all", "1") && !valid_setting("review_all", "2"));
         assert!(valid_setting("remind_at", "20:00") && valid_setting("remind_at", "") && !valid_setting("quiet_from", "25:00"));
         assert!(valid_setting("hotkey", "CmdOrCtrl+Shift+E") && valid_setting("hotkey", "") && !valid_setting("hotkey", "Ctrl+Q"));
         assert!(valid_setting("accent", "en-GB") && !valid_setting("accent", "fr-FR"));

@@ -39,7 +39,7 @@ const WORD_COLUMNS: &[&str] = &[
 
 /// Settings that describe the learning rather than the machine; never keys, tokens, paths, the hotkey or reminders.
 /// The ones a course keeps for itself travel for both courses.
-const SETTINGS: [&str; 7] = ["new_per_day", "daily_goal", "desired_retention", "palette", "streak_freeze", "accent", "achievements"];
+const SETTINGS: [&str; 8] = ["new_per_day", "daily_goal", "desired_retention", "review_all", "palette", "streak_freeze", "accent", "achievements"];
 
 /// A decompressed document larger than this is not read.
 const MAX_DOC: u64 = 200 << 20;

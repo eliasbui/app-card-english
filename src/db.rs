@@ -547,15 +547,34 @@ pub fn device(db: &Connection) -> rusqlite::Result<String> {
     db.query_row("SELECT value FROM settings WHERE key = 'device_id'", [], |r| r.get(0))
 }
 
-/// What a session of a course ("en" or "zh") works through: the reviews that are due, then as many new words as
-/// today still allows, those of the current stage of the roadmap first; only the words of `topic` unless it is empty.
+/// Whether every learned word comes up for review each day, regardless of its FSRS due date.
+pub fn review_all(db: &Connection) -> bool {
+    setting(db, "review_all").ok().flatten().as_deref() != Some("0")
+}
+
+/// What a session of a course ("en" or "zh") works through: the reviews that are due (or, with `review_all` on, every
+/// learned word not yet answered today), then as many new words as today still allows, those of the current stage of
+/// the roadmap first; only the words of `topic` unless it is empty.
 pub fn session(db: &Connection, now: i64, day_start: i64, lang: &str, topic: &str) -> rusqlite::Result<Vec<Word>> {
-    let mut words = select(
-        db,
-        "WHERE learned_at > 0 AND due <= ?1 AND lang = ?2 AND NOT skipped AND (?3 = '' OR topic = ?3) ORDER BY due",
-        params![now, lang, topic],
-    )?;
-    let left = new_left(db, day_start, lang)?;
+    session_more(db, now, day_start, lang, topic, 0)
+}
+
+/// Like `session`, with `extra` more new words than today's limit allows, for studying on past the daily limit.
+pub fn session_more(db: &Connection, now: i64, day_start: i64, lang: &str, topic: &str, extra: i64) -> rusqlite::Result<Vec<Word>> {
+    let mut words = if review_all(db) {
+        select(
+            db,
+            "WHERE learned_at > 0 AND (last_review < ?4 OR due <= ?1) AND lang = ?2 AND NOT skipped AND (?3 = '' OR topic = ?3) ORDER BY due",
+            params![now, lang, topic, day_start],
+        )?
+    } else {
+        select(
+            db,
+            "WHERE learned_at > 0 AND due <= ?1 AND lang = ?2 AND NOT skipped AND (?3 = '' OR topic = ?3) ORDER BY due",
+            params![now, lang, topic],
+        )?
+    };
+    let left = new_left(db, day_start, lang)? + extra.max(0);
     let focus = json!(roadmap::focus_topics(db, lang)?).to_string();
     words.extend(select(
         db,
@@ -608,9 +627,18 @@ pub fn stats(db: &Connection, now: i64, day_start: i64, lang: &str) -> rusqlite:
         db.query_row(sql, params![since, lang], |r| r.get::<_, i64>(0))
     };
     let waiting = count("learned_at = 0 AND ?1 = ?1", 0)?;
+    let due = if review_all(db) {
+        db.query_row(
+            "SELECT count(*) FROM words WHERE NOT skipped AND learned_at > 0 AND (last_review < ?1 OR due <= ?2) AND (?3 = '' OR lang = ?3)",
+            params![day_start, now, lang],
+            |r| r.get::<_, i64>(0),
+        )?
+    } else {
+        count("learned_at > 0 AND due <= ?1", now)?
+    };
     Ok(Stats {
         total: count("?1 = ?1", 0)?,
-        due: count("learned_at > 0 AND due <= ?1", now)?,
+        due,
         new_today: new_left(db, day_start, lang)?.min(waiting),
         new_waiting: waiting,
         learned: count("learned_at > 0 AND ?1 = ?1", 0)?,
@@ -1468,5 +1496,36 @@ mod tests {
         assert_eq!(later.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), ["one"]);
         let s = stats(&db, 20 + RELEARN_SECONDS, 0, "en").unwrap();
         assert_eq!((s.total, s.due, s.new_today, s.new_waiting, s.reviews, s.reviews_today), (3, 1, 0, 2, 1, 1));
+    }
+
+    #[test]
+    fn review_all_brings_every_learned_word_back_each_day_and_session_more_adds_new() {
+        let db = memory();
+        set_setting(&db, "new_per_day", "1").unwrap();
+        let (a, b, c) = (add(&db, "easy", 10), add(&db, "skip", 10), add(&db, "later", 10));
+        // Studying past the daily limit pulls in extra new words.
+        assert_eq!(session_more(&db, 20, 0, "en", "", 2).unwrap().len(), 3);
+        let day1 = 100 * DAY;
+        let graded = grade(&db, a, 4, day1 + 50, 0.9).unwrap().unwrap();
+        assert!(graded.interval >= 8.0);
+        set_skipped(&db, b, true).unwrap();
+        // Same day: already answered today, so not due again.
+        assert_eq!(stats(&db, day1 + 60, day1, "en").unwrap().due, 0);
+        assert!(session(&db, day1 + 60, day1, "en", "").unwrap().is_empty());
+        // Next day: default review_all brings back the word graded Easy, skipping the skipped word.
+        let day2 = day1 + DAY;
+        let next = session(&db, day2 + 60, day2, "en", "").unwrap();
+        assert_eq!(next.iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), ["easy", "later"]);
+        assert_eq!(stats(&db, day2 + 60, day2, "en").unwrap().due, 1);
+        assert_eq!(c, get(&db, c).unwrap().unwrap().id);
+        // Turning review_all off restores FSRS scheduling.
+        set_setting(&db, "review_all", "0").unwrap();
+        assert_eq!(stats(&db, day2 + 60, day2, "en").unwrap().due, 0);
+        assert_eq!(session(&db, day2 + 60, day2, "en", "").unwrap().iter().map(|w| w.word.as_str()).collect::<Vec<_>>(), ["later"]);
+        // Forgotten word still returns after RELEARN_SECONDS on the same day with review_all on.
+        set_setting(&db, "review_all", "1").unwrap();
+        grade(&db, a, 1, day2 + 60, 0.9).unwrap();
+        assert_eq!(stats(&db, day2 + 61, day2, "en").unwrap().due, 0);
+        assert_eq!(stats(&db, day2 + 60 + RELEARN_SECONDS, day2, "en").unwrap().due, 1);
     }
 }

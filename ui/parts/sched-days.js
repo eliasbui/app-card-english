@@ -53,6 +53,13 @@
 
   let counts = { due: 0, ahead: [0, 0, 0, 0] };
   hooks.home.push((r) => {
+    // Every learned word is due every day in daily review mode, so postponing or reviewing ahead does not apply.
+    if (state.settings.review_all !== false) {
+      counts = { due: r.words.due, ahead: [0, 0, 0, 0] };
+      $("sched-postpone").classList.add("hidden");
+      $("sched-ahead").classList.add("hidden");
+      return;
+    }
     // `ahead[n]`: the reviews of the next n days not due yet; the first day of the forecast counts those overdue too.
     const f = r.forecast || [];
     const later = Math.max(0, (f[0] || 0) - r.words.due);

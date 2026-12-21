@@ -737,6 +737,7 @@
         <p id="session-hint"></p>
         <div class="row">
           <button class="btn primary big" id="btn-start">Bắt đầu học</button>
+          <button class="btn big hidden" id="btn-more">Học thêm 10 từ mới</button>
           <button class="btn big" id="btn-go-suggest">AI gợi ý từ mới</button>
         </div>
       </div>
@@ -886,6 +887,7 @@
         <input type="radio" name="practice-size" id="ps-5" value="5"><label for="ps-5">5</label>
         <input type="radio" name="practice-size" id="ps-10" value="10" checked><label for="ps-10">10</label>
         <input type="radio" name="practice-size" id="ps-20" value="20"><label for="ps-20">20</label>
+        <input type="radio" name="practice-size" id="ps-all" value="0"><label for="ps-all">Tất cả</label>
       </div>
     </header>
     <div id="practice-menu">
@@ -992,6 +994,7 @@
           <select id="s-desired_retention"><option value="0.8">80%, ôn ít</option><option value="0.85">85%</option><option value="0.9">90%, khuyên dùng</option><option value="0.95">95%, nhớ chắc</option></select></div>
       </div>
       <p class="muted">Lịch ôn dùng FSRS, thuật toán Anki đang dùng: mỗi từ có độ khó và độ bền trí nhớ riêng, và được hẹn ôn đúng lúc khả năng nhớ giảm xuống mức bạn chọn.</p>
+      <label class="switch"><input type="checkbox" id="s-review_all"><i></i>Ôn lại tất cả từ đã học mỗi ngày (bỏ qua lịch FSRS, kể cả từ đã chọn Dễ)</label>
       <label class="switch"><input type="checkbox" id="s-streak_freeze"><i></i>Cho phép nghỉ một ngày mỗi tuần mà vẫn giữ chuỗi ngày học</label>
     </div>
 
@@ -1676,13 +1679,18 @@ async function refreshHome() {
   renderGoal();
   renderWeek();
   const n = s.due + s.new_today;
+  const reviewAll = state.settings.review_all !== false;
   $("session-hint").textContent = s.total === 0
     ? "Chưa có từ nào. Thêm từ bạn muốn học, hoặc để AI gợi ý theo chủ đề."
-    : n === 0 ? (s.new_waiting === 0 ? "Bạn đã học hết các từ. Để AI gợi ý thêm từ mới nhé!" : "Bạn đã học xong hôm nay. Có thể luyện thêm ở mục Bài tập.")
-    : `Khoảng ${Math.max(1, Math.round(n * 0.4))} phút là xong. Ôn đúng lúc sắp quên giúp bạn nhớ lâu hơn.`;
+    : n === 0 ? (s.new_waiting === 0 ? "Bạn đã học hết các từ. Để AI gợi ý thêm từ mới nhé!" : "Bạn đã học xong hôm nay. Có thể học thêm từ mới hoặc luyện thêm ở mục Bài tập.")
+    : `Khoảng ${Math.max(1, Math.round(n * 0.4))} phút là xong. ${reviewAll ? "Mỗi ngày ôn lại toàn bộ từ đã học để nhớ chắc hơn." : "Ôn đúng lúc sắp quên giúp bạn nhớ lâu hơn."}`;
   $("hero-mascot").className = "st hero-mascot st-" + (s.total === 0 ? "mascot-empty" : n === 0 ? "mascot-sleep" : courseOf() === "zh" ? "mascot-zh" : "mascot");
   $("btn-start").disabled = n === 0;
   $("btn-start").classList.toggle("pulse", n > 0);
+  // Past the daily limit: more new words can still be started on request.
+  const extraNew = Math.max(0, s.new_waiting - s.new_today);
+  $("btn-more").textContent = `Học thêm ${Math.min(10, extraNew)} từ mới`;
+  $("btn-more").classList.toggle("hidden", !(s.total > 0 && extraNew > 0));
   checkAchievements();
   hooks.home.forEach((f) => f(r));
 }
@@ -1690,6 +1698,7 @@ $("btn-go-suggest").onclick = () => { go("words"); openSuggest(); };
 
 let session = null;
 $("btn-start").onclick = () => startSession();
+$("btn-more").onclick = () => startSession({ more: 10 });
 /// Starts a session, on the topic picked on Home if any, and answers whether there was anything to study;
 /// `{ ahead: n }` also brings the reviews due in the next n days, soonest first.
 async function startSession(args = {}) {
@@ -1792,14 +1801,14 @@ async function grade(q, button) {
   refreshBadges();
   session.xp += GRADE_XP[q];
   gainXp(GRADE_XP[q], button || $("session-card"), q >= 2);
-  // A forgotten word comes back at the end of this session.
+  session.done++;
+  // A forgotten word comes back at the end of this session; counting it here keeps the progress moving (e.g. 9/12 -> 10/13).
   if (q === 1) {
     session.queue.push(updated);
     session.total = session.done + session.queue.length;
     $("session-card").classList.add("shake");
     setTimeout(showSessionCard, 350);
   } else {
-    session.done++;
     showSessionCard();
   }
 }
@@ -1811,9 +1820,8 @@ async function undoGrade() {
     const restored = await app.call("undo", { id: last.word.id, day: localDay(), xp: last.xp, correct: last.q >= 2 });
     if (last.q === 1) {
       for (let i = session.queue.length - 1; i >= 0; i--) if (session.queue[i].id === last.word.id) { session.queue.splice(i, 1); break; }
-    } else {
-      session.done--;
     }
+    session.done--;
     session.queue.unshift(restored);
     session.total = session.done + session.queue.length;
     session.xp -= last.xp;
@@ -2059,10 +2067,14 @@ $("btn-study-suggested").onclick = async () => {
   window.studyTopic?.(topic);
 };
 
-const statusOf = (w) => (w.skipped ? "skipped" : w.learned_at === 0 ? "new" : w.due <= nowSec() ? "due" : "known");
+const isDueNow = (w) => (state.settings.review_all !== false ? w.last_review < dayStart() || w.due <= nowSec() : w.due <= nowSec());
+const statusOf = (w) => (w.skipped ? "skipped" : w.learned_at === 0 ? "new" : isDueNow(w) ? "due" : "known");
 function status(w) {
   if (w.skipped) return '<span class="tag skipped">Đã bỏ qua</span>';
   if (w.learned_at === 0) return '<span class="tag new">Mới</span>';
+  if (state.settings.review_all !== false) {
+    return isDueNow(w) ? '<span class="tag due">Cần ôn</span>' : '<span class="tag">Ôn lại ngày mai</span>';
+  }
   const days = Math.ceil((w.due - nowSec()) / 86400);
   return days <= 0 ? '<span class="tag due">Cần ôn</span>' : `<span class="tag">Ôn sau ${days} ngày</span>`;
 }
@@ -2143,7 +2155,8 @@ function openWord(id) {
   const w = state.words.find((x) => x.id === id);
   if (!w) return;
   viewing = w;
-  const history = w.reps ? `Đã ôn ${w.reps} lần, quên ${w.lapses} lần.${w.learned_at ? ` Lần ôn tới: ${shortDate(w.due)}.` : ""}` : "Chưa ôn lần nào.";
+  const nextDue = state.settings.review_all !== false ? (isDueNow(w) ? "hôm nay" : "ngày mai") : shortDate(w.due);
+  const history = w.reps ? `Đã ôn ${w.reps} lần, quên ${w.lapses} lần.${w.learned_at ? ` Lần ôn tới: ${nextDue}.` : ""}` : "Chưa ôn lần nào.";
   $("word-detail").innerHTML = `
     <div class="wd-head"><div class="wd-word grow">${esc(w.word)}</div>${w.level ? `<span class="tag plain">${esc(w.level)}</span>` : ""}<span id="wd-status">${status(w)}</span></div>
     ${wordDetail(w)}
@@ -2246,7 +2259,7 @@ function practicePool(all) {
   // The topics of a roadmap stage, as the stage's buttons choose them.
   if (source.startsWith("topics:")) return shuffle(all.filter((w) => source.slice(7).split("|").includes(w.topic)));
   // Words due or weak first, then the rest at random.
-  const weight = (w) => (w.learned_at && w.due <= nowSec() ? 0 : 1) + (w.score >= 0 && w.score < 60 ? -0.5 : 0) + Math.random();
+  const weight = (w) => (w.learned_at && isDueNow(w) ? 0 : 1) + (w.score >= 0 && w.score < 60 ? -0.5 : 0) + Math.random();
   return all.slice().sort((a, b) => weight(a) - weight(b));
 }
 document.querySelectorAll("#practice-menu [data-kind]").forEach((b) => (b.onclick = () => startPractice(b.dataset.kind)));
@@ -2275,7 +2288,8 @@ async function startPractice(kind) {
   const pool = practicePool(usable);
   if (!pool.length) return fail(SOURCE_EMPTY[source.split(":")[0]] || "Không có từ nào để luyện.");
   if (ex.prefer) pool.sort((a, b) => ex.prefer(b) - ex.prefer(a));
-  const size = ex.size || +document.querySelector('[name="practice-size"]:checked').value;
+  const pickedSize = +document.querySelector('[name="practice-size"]:checked').value;
+  const size = ex.size || (pickedSize > 0 ? pickedSize : pool.length);
   const picked = pool.slice(0, size);
   // The hardest words of a source, in no particular order.
   if (source !== "all") shuffle(picked);
@@ -3023,6 +3037,7 @@ function renderSettings() {
   $("s-remind_hours").value = s.remind_hours;
   $("s-daily_goal").value = s.daily_goal;
   $("s-desired_retention").value = String(s.desired_retention);
+  $("s-review_all").checked = s.review_all !== false;
   $("s-streak_freeze").checked = !!s.streak_freeze;
   $("s-tray_count").checked = !!s.tray_count;
   $("s-autostart").checked = !!s.autostart;
@@ -3076,7 +3091,7 @@ $("s-new_per_day").onchange = (e) => saveSetting("new_per_day", Math.max(1, Math
 $("s-remind_hours").onchange = (e) => saveSetting("remind_hours", Math.max(0, Math.min(24, +e.target.value || 0)));
 $("s-daily_goal").onchange = (e) => saveSetting("daily_goal", Math.max(10, Math.min(1000, +e.target.value || 50)));
 $("s-desired_retention").onchange = (e) => saveSetting("desired_retention", e.target.value);
-for (const key of ["streak_freeze", "tray_count"]) $("s-" + key).onchange = (e) => saveSetting(key, e.target.checked ? "1" : "0");
+for (const key of ["review_all", "streak_freeze", "tray_count"]) $("s-" + key).onchange = (e) => saveSetting(key, e.target.checked ? "1" : "0");
 for (const key of ["remind_at", "quiet_from", "quiet_to"]) $("s-" + key).onchange = (e) => saveSetting(key, e.target.value);
 $("s-autostart").onchange = async (e) => {
   try {
